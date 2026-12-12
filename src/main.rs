@@ -35,7 +35,7 @@ const HELPER_PATH: &str = "/data/local/tmp/magicptr-helper";
 /// pattern does not match the shell running this), makes the new binary executable, and runs it
 /// as root, since /dev/uinput is root-only. `su` lives under /debug_ramdisk on Magisk builds.
 const HELPER_COMMAND: &str =
-    "exec:pkill -9 -x magicptr-helper; sleep 0.5; rm -f /data/local/tmp/magicptr-helper; mv -f /data/local/tmp/magicptr-helper.new /data/local/tmp/magicptr-helper; chmod 755 /data/local/tmp/magicptr-helper; wm size; PATH=/debug_ramdisk:$PATH exec su -c /data/local/tmp/magicptr-helper";
+    "exec:pkill -9 -x magicptr-helper; rm -f /data/local/tmp/magicptr-helper; i=0; while [ $i -lt 20 ] && ! mv -f /data/local/tmp/magicptr-helper.new /data/local/tmp/magicptr-helper 2>/dev/null; do i=$((i+1)); sleep 0.1; done; chmod 755 /data/local/tmp/magicptr-helper; wm size; PATH=/debug_ramdisk:$PATH exec su -c /data/local/tmp/magicptr-helper";
 /// The binary lands here first: the running helper may still hold the old path open.
 const HELPER_UPLOAD_PATH: &str = "/data/local/tmp/magicptr-helper.new";
 
