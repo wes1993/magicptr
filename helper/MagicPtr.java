@@ -104,8 +104,22 @@ public final class MagicPtr {
             Object connection = conn.getDeclaredConstructor().newInstance();
             HandlerThread ht = new HandlerThread("magicptr-accessibility");
             ht.start();
-            uiAutomation = uia.getConstructor(Looper.class, conn).newInstance(ht.getLooper(), connection);
+            // The constructor takes an IUiAutomationConnection (@hide); find it by shape.
+            java.lang.reflect.Constructor<?> ctor = null;
+            for (java.lang.reflect.Constructor<?> c : uia.getDeclaredConstructors()) {
+                Class<?>[] p = c.getParameterTypes();
+                if (p.length == 2 && p[0] == Looper.class) {
+                    ctor = c;
+                    break;
+                }
+            }
+            ctor.setAccessible(true);
+            uiAutomation = ctor.newInstance(ht.getLooper(), connection);
             uia.getMethod("connect").invoke(uiAutomation);
+            try {
+                uia.getMethod("adoptShellPermissionIdentity").invoke(uiAutomation);
+            } catch (Throwable t) {
+            }
             getRootInActiveWindow = uia.getMethod("getRootInActiveWindow");
             performAction = AccessibilityNodeInfo.class.getMethod("performAction", int.class);
             getBoundsInScreen = AccessibilityNodeInfo.class.getMethod("getBoundsInScreen", Rect.class);
