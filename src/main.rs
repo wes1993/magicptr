@@ -29,13 +29,12 @@ const USAGE: &str = "usage: magicptr BOX_HOST[:PORT] WEBOS_APP_ID [KEY_FILE]
   WEBOS_APP_ID     the TV input the box is on, e.g. com.webos.app.hdmi3
   KEY_FILE         where to keep the key the box trusts (default: adbkey next to this program)";
 
-static HELPER_DEX: &[u8] = include_bytes!("../helper/magicptr.dex");
-const HELPER_PATH: &str = "/data/local/tmp/magicptr.dex";
-/// Ends helpers left behind by connections that died without the box noticing (anchored, so the
-/// pattern does not match the shell running this), then prints the box's screen size ahead of
-/// the helper's `ready`.
+static HELPER_BINARY: &[u8] = include_bytes!("../helper-native/magicptr-helper");
+const HELPER_PATH: &str = "/data/local/tmp/magicptr-helper";
+/// Runs the helper as root, since /dev/uinput is root-only. `su` lives under /debug_ramdisk on
+/// Magisk builds, so the PATH there is part of the command.
 const HELPER_COMMAND: &str =
-    "exec:pkill -f '^app_process / MagicPtr'; wm size; CLASSPATH=/data/local/tmp/magicptr.dex exec app_process / MagicPtr";
+    "exec:pkill -f '^/data/local/tmp/magicptr-helper'; chmod 755 /data/local/tmp/magicptr-helper; wm size; PATH=/debug_ramdisk:$PATH exec su -c /data/local/tmp/magicptr-helper";
 
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 /// Time constant with which a wheel notch is spread into a smooth scroll.
@@ -60,6 +59,8 @@ const LG_HOME: u16 = 0x305;
 const LG_ZERO: u16 = 11;
 /// How long "0" must be held to toggle the pause.
 const ZERO_HOLD: Duration = Duration::from_millis(1200);
+/// How long a pause lasts before magicptr takes the remote back.
+const PAUSE_FOR: Duration = Duration::from_secs(60);
 /// Sent by the TV itself when its cursor fades out.
 const LG_CURSOR_HIDDEN: u16 = 0x4af;
 const ANDROID_HOME: u32 = 3; // KeyEvent.KEYCODE_HOME
@@ -153,7 +154,7 @@ impl Pointer {
             let (address, key) = (self.address.clone(), self.key.clone());
             thread::spawn(move || {
                 let connected = Adb::connect(&address, &key).and_then(|mut adb| {
-                    adb.push(HELPER_PATH, HELPER_DEX)?;
+                    adb.push(HELPER_PATH, HELPER_BINARY)?;
                     adb.open(HELPER_COMMAND)?;
                     Ok(adb)
                 });
@@ -384,6 +385,7 @@ fn main() -> io::Result<()> {
     let mut home_at: Option<Instant> = None; // when Home went down, while undecided between box and TV
     let mut zero_at: Option<Instant> = None; // when "0" went down, while undecided whether it is a pause
     let mut paused = false; // set by holding "0": the remote is back with the TV
+    let mut pause_until: Option<Instant> = None;
 
     let turns = Arc::new(AtomicU64::new(0));
     watch_main_loop(turns.clone());
@@ -392,10 +394,6 @@ fn main() -> io::Result<()> {
         turns.fetch_add(1, Ordering::Relaxed);
         if active {
             pointer.connect();
-            // A previous instance may still be exiting with the grab; this retries until it is gone.
-            grabbed = grabbed || grab(&slots[remote], true);
-        } else if paused {
-            // Paused: let go of nothing but still hold the remote, waiting for the resume tap.
             // A previous instance may still be exiting with the grab; this retries until it is gone.
             grabbed = grabbed || grab(&slots[remote], true);
         }
@@ -407,7 +405,7 @@ fn main() -> io::Result<()> {
         let mut polled: Vec<libc::pollfd> = fds.iter().map(|&fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
         let timeout = if wheel_left != 0.0 {
             FRAME
-        } else if home_at.is_some() || zero_at.is_some() || pointer.connecting.is_some() {
+        } else if home_at.is_some() || zero_at.is_some() || pause_until.is_some() || pointer.connecting.is_some() {
             Duration::from_millis(100)
         } else {
             Duration::from_secs(1)
@@ -522,24 +520,18 @@ fn main() -> io::Result<()> {
                     // A tap goes to the box; a hold is handed to the TV once it lasts long enough.
                     (EV_KEY, LG_HOME) if value == 1 => home_at = Some(now),
                     (EV_KEY, LG_HOME) if value == 0 && home_at.take().is_some() => pointer.tap_key(ANDROID_HOME),
-                    // Holding "0" pauses magicptr, giving the remote back to the TV; holding it
-                    // again while paused resumes.
+                    // Holding "0" hands the remote back to the TV for a few seconds; magicptr
+                    // takes it again by itself once they are over.
                     (EV_KEY, LG_ZERO) if value == 1 => zero_at = Some(now),
                     (EV_KEY, LG_ZERO) if value == 0 => {
                         if zero_at.take().is_some_and(|pressed| now - pressed > ZERO_HOLD) {
-                            paused = !paused;
-                            if paused {
-                                // Let go of the remote: plain TV control, no cursor on the box.
-                                grabbed = grabbed && !grab(&slots[remote], false);
-                                pointer.disconnect();
-                                active = false;
-                                log!("paused: remote handed back to the TV");
-                            } else {
-                                // Pick the remote up again, but only if the box is still in front.
-                                active = in_front;
-                                grabbed = if active { grabbed || grab(&slots[remote], true) } else { grabbed };
-                                log!("resumed");
-                            }
+                            paused = true;
+                            pause_until = Some(now + PAUSE_FOR);
+                            // Let go of the remote: plain TV control, no cursor on the box.
+                            grabbed = grabbed && !grab(&slots[remote], false);
+                            pointer.disconnect();
+                            active = false;
+                            log!("paused for {}s: remote handed back to the TV", PAUSE_FOR.as_secs());
                         }
                     }
                     (EV_KEY, code) if value == 1 && (DPAD_KEYS.contains(&code) || code == LG_CURSOR_HIDDEN) => {
@@ -565,6 +557,16 @@ fn main() -> io::Result<()> {
             for value in [1, 0] {
                 feed(&slots[sink], &[event(EV_KEY, LG_HOME, value), event(0, 0, 0)].concat())?;
             }
+        }
+        // The pause is over: take the remote back if the box's input is still in front.
+        if pause_until.is_some_and(|until| now >= until) {
+            pause_until = None;
+            paused = false;
+            log!("pause over");
+        }
+        if in_front && !paused && !active {
+            active = true;
+            log!("box input in foreground");
         }
         if wheel_left != 0.0 {
             let elapsed = (now - wheel_stepped).as_secs_f64();
