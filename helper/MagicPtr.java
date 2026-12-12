@@ -26,6 +26,7 @@ import java.lang.reflect.Method;
 public final class MagicPtr {
     private static Object inputManager;
     private static Method injectInputEvent;
+    private static Method setActionButton;
     private static long downTime;
     private static boolean hovering;
     private static float hoverX, hoverY;
@@ -39,6 +40,7 @@ public final class MagicPtr {
         }
         inputManager = manager.getMethod("getInstance").invoke(null);
         injectInputEvent = manager.getMethod("injectInputEvent", InputEvent.class, int.class);
+        setActionButton = MotionEvent.class.getMethod("setActionButton", int.class);
         System.out.println("ready");
 
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
@@ -60,11 +62,14 @@ public final class MagicPtr {
                     leave();
                     downTime = SystemClock.uptimeMillis();
                     motion(downTime, MotionEvent.ACTION_DOWN, x, y, 0, MotionEvent.BUTTON_PRIMARY);
+                    motion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_BUTTON_PRESS, x, y, 0, MotionEvent.BUTTON_PRIMARY);
                     break;
                 case "move":
                     motion(downTime, MotionEvent.ACTION_MOVE, x, y, 0, MotionEvent.BUTTON_PRIMARY);
                     break;
                 case "up":
+                    // The release goes out as BUTTON_RELEASE then UP, mirroring a real mouse.
+                    motion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_BUTTON_RELEASE, x, y, 0, MotionEvent.BUTTON_PRIMARY);
                     motion(downTime, MotionEvent.ACTION_UP, x, y, 0, 0);
                     break;
                 case "scroll":
@@ -101,8 +106,12 @@ public final class MagicPtr {
         coords[0].pressure = buttons != 0 ? 1 : 0;
         coords[0].size = 1;
         coords[0].setAxisValue(MotionEvent.AXIS_VSCROLL, vscroll);
-        inject(MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, 1, properties, coords, 0, buttons,
-                1, 1, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, InputDevice.SOURCE_MOUSE, 0));
+        MotionEvent event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, 1, properties, coords, 0, buttons,
+                1, 1, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, InputDevice.SOURCE_MOUSE, 0);
+        if (action == MotionEvent.ACTION_BUTTON_PRESS || action == MotionEvent.ACTION_BUTTON_RELEASE) {
+            setActionButton.invoke(event, MotionEvent.BUTTON_PRIMARY);
+        }
+        inject(event);
     }
 
     private static void key(int action, int code) throws Exception {
