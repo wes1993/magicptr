@@ -31,10 +31,13 @@ const USAGE: &str = "usage: magicptr BOX_HOST[:PORT] WEBOS_APP_ID [KEY_FILE]
 
 static HELPER_BINARY: &[u8] = include_bytes!("../helper-native/magicptr-helper");
 const HELPER_PATH: &str = "/data/local/tmp/magicptr-helper";
-/// Runs the helper as root, since /dev/uinput is root-only. `su` lives under /debug_ramdisk on
-/// Magisk builds, so the PATH there is part of the command.
+/// Ends helpers left behind by connections that died without the box noticing (anchored, so the
+/// pattern does not match the shell running this), makes the new binary executable, and runs it
+/// as root, since /dev/uinput is root-only. `su` lives under /debug_ramdisk on Magisk builds.
 const HELPER_COMMAND: &str =
-    "exec:pkill -f '^/data/local/tmp/magicptr-helper'; chmod 755 /data/local/tmp/magicptr-helper; wm size; PATH=/debug_ramdisk:$PATH exec su -c /data/local/tmp/magicptr-helper";
+    "exec:pkill -f '^/data/local/tmp/magicptr-helper'; mv -f /data/local/tmp/magicptr-helper.new /data/local/tmp/magicptr-helper; chmod 755 /data/local/tmp/magicptr-helper; wm size; PATH=/debug_ramdisk:$PATH exec su -c /data/local/tmp/magicptr-helper";
+/// The binary lands here first: the running helper may still hold the old path open.
+const HELPER_UPLOAD_PATH: &str = "/data/local/tmp/magicptr-helper.new";
 
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 /// Time constant with which a wheel notch is spread into a smooth scroll.
@@ -154,7 +157,7 @@ impl Pointer {
             let (address, key) = (self.address.clone(), self.key.clone());
             thread::spawn(move || {
                 let connected = Adb::connect(&address, &key).and_then(|mut adb| {
-                    adb.push(HELPER_PATH, HELPER_BINARY)?;
+                    adb.push(HELPER_UPLOAD_PATH, HELPER_BINARY)?;
                     adb.open(HELPER_COMMAND)?;
                     Ok(adb)
                 });

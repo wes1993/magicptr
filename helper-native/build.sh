@@ -12,5 +12,5 @@ if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
     exit 1
 fi
 CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang"
-"$CC" -static -O2 -o magicptr-helper helper.c
+"$CC" -static -O2 -Wl,-z,max-page-size=16384 -o magicptr-helper helper.c
 echo "built $(ls -l magicptr-helper | awk '{print $5}') bytes"
