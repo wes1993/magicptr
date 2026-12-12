@@ -56,6 +56,10 @@ const ABS_Y: u16 = 1;
 /// Enter, up, left, right, down: these hide the TV's cursor.
 const DPAD_KEYS: [u16; 5] = [28, 103, 105, 106, 108];
 const LG_HOME: u16 = 0x305;
+/// The "0" key, held to pause magicptr and give the remote back to the TV.
+const LG_ZERO: u16 = 11;
+/// How long "0" must be held to toggle the pause.
+const ZERO_HOLD: Duration = Duration::from_millis(1200);
 /// Sent by the TV itself when its cursor fades out.
 const LG_CURSOR_HIDDEN: u16 = 0x4af;
 const ANDROID_HOME: u32 = 3; // KeyEvent.KEYCODE_HOME
@@ -374,9 +378,12 @@ fn main() -> io::Result<()> {
     let mut luna = watch_foreground()?;
     let mut luna_buf = Vec::new();
     let mut active = false;
+    let mut in_front = false; // whether the box's input is the TV's foreground app (ignores the pause)
     let mut wheel_left = 0.0; // notches the wheel turned that are still to be scrolled
     let mut wheel_stepped = Instant::now();
     let mut home_at: Option<Instant> = None; // when Home went down, while undecided between box and TV
+    let mut zero_at: Option<Instant> = None; // when "0" went down, while undecided whether it is a pause
+    let mut paused = false; // set by holding "0": the remote is back with the TV
 
     let turns = Arc::new(AtomicU64::new(0));
     watch_main_loop(turns.clone());
@@ -385,6 +392,10 @@ fn main() -> io::Result<()> {
         turns.fetch_add(1, Ordering::Relaxed);
         if active {
             pointer.connect();
+            // A previous instance may still be exiting with the grab; this retries until it is gone.
+            grabbed = grabbed || grab(&slots[remote], true);
+        } else if paused {
+            // Paused: let go of nothing but still hold the remote, waiting for the resume tap.
             // A previous instance may still be exiting with the grab; this retries until it is gone.
             grabbed = grabbed || grab(&slots[remote], true);
         }
@@ -396,7 +407,7 @@ fn main() -> io::Result<()> {
         let mut polled: Vec<libc::pollfd> = fds.iter().map(|&fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
         let timeout = if wheel_left != 0.0 {
             FRAME
-        } else if home_at.is_some() || pointer.connecting.is_some() {
+        } else if home_at.is_some() || zero_at.is_some() || pointer.connecting.is_some() {
             Duration::from_millis(100)
         } else {
             Duration::from_secs(1)
@@ -417,14 +428,19 @@ fn main() -> io::Result<()> {
             luna_buf.extend(&chunk[..read]);
             while let Some(end) = luna_buf.iter().position(|&byte| byte == b'\n') {
                 let line: Vec<u8> = luna_buf.drain(..=end).collect();
-                let now_active = app_ids(&String::from_utf8_lossy(&line)) == [app];
-                if now_active != active {
-                    active = now_active;
+                // While paused the remote belongs to the TV, whatever is in the foreground.
+                in_front = app_ids(&String::from_utf8_lossy(&line)) == [app];
+                let want = in_front && !paused;
+                if want != active {
+                    active = want;
                     log!("box input {} foreground", if active { "in" } else { "left" });
                     (wheel_left, home_at) = (0.0, None);
                     if !active {
-                        grabbed = grabbed && !grab(&slots[remote], false);
+                        // While paused, keep holding the remote so the resume tap reaches us.
+                        grabbed = if paused { true } else { grabbed && !grab(&slots[remote], false) };
                         pointer.disconnect();
+                    } else {
+                        grabbed = grabbed || grab(&slots[remote], true);
                     }
                 }
             }
@@ -458,18 +474,22 @@ fn main() -> io::Result<()> {
                 let code = u16::from_ne_bytes(raw[EVENT_SIZE - 6..EVENT_SIZE - 4].try_into().unwrap());
                 let value = i32::from_ne_bytes(raw[EVENT_SIZE - 4..].try_into().unwrap());
                 let is_dpad = kind == EV_KEY && DPAD_KEYS.contains(&code);
+                // "0" toggles the pause, so it never reaches the TV while we hold the remote;
+                // when paused it still has to reach us, hence the grab stays on.
+                let is_zero = kind == EV_KEY && code == LG_ZERO;
                 if !matches!((kind, code), (EV_KEY, BTN_LEFT) | (EV_KEY, LG_HOME) | (EV_REL, REL_WHEEL))
                     // While the box is in front, the arrows are sent to the box directly; feeding
                     // them to the TV too would have the TV forward them over CEC once more, moving
                     // the box's focus twice.
                     && !(active && is_dpad)
+                    && !(active && is_zero)
                 {
                     passed.extend(raw);
                 }
                 match (kind, code) {
                     (EV_ABS, ABS_X) => (pointer.position.0, moved) = (value, true),
                     (EV_ABS, ABS_Y) => (pointer.position.1, moved) = (value, true),
-                    _ if !active => {}
+                    _ if !active && !is_zero => {}
                     (EV_KEY, BTN_LEFT) => {
                         pointer.point();
                         match value {
@@ -502,6 +522,26 @@ fn main() -> io::Result<()> {
                     // A tap goes to the box; a hold is handed to the TV once it lasts long enough.
                     (EV_KEY, LG_HOME) if value == 1 => home_at = Some(now),
                     (EV_KEY, LG_HOME) if value == 0 && home_at.take().is_some() => pointer.tap_key(ANDROID_HOME),
+                    // Holding "0" pauses magicptr, giving the remote back to the TV; holding it
+                    // again while paused resumes.
+                    (EV_KEY, LG_ZERO) if value == 1 => zero_at = Some(now),
+                    (EV_KEY, LG_ZERO) if value == 0 => {
+                        if zero_at.take().is_some_and(|pressed| now - pressed > ZERO_HOLD) {
+                            paused = !paused;
+                            if paused {
+                                // Let go of the remote: plain TV control, no cursor on the box.
+                                grabbed = grabbed && !grab(&slots[remote], false);
+                                pointer.disconnect();
+                                active = false;
+                                log!("paused: remote handed back to the TV");
+                            } else {
+                                // Pick the remote up again, but only if the box is still in front.
+                                active = in_front;
+                                grabbed = if active { grabbed || grab(&slots[remote], true) } else { grabbed };
+                                log!("resumed");
+                            }
+                        }
+                    }
                     (EV_KEY, code) if value == 1 && (DPAD_KEYS.contains(&code) || code == LG_CURSOR_HIDDEN) => {
                         pointer.leave();
                         // Move the box's focus with the remote's arrows, as a real remote would.
