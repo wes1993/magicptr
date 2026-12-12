@@ -59,6 +59,13 @@ const LG_HOME: u16 = 0x305;
 /// Sent by the TV itself when its cursor fades out.
 const LG_CURSOR_HIDDEN: u16 = 0x4af;
 const ANDROID_HOME: u32 = 3; // KeyEvent.KEYCODE_HOME
+const ANDROID_DPAD_CENTER: u32 = 23;
+const ANDROID_DPAD_UP: u32 = 19;
+const ANDROID_DPAD_DOWN: u32 = 20;
+const ANDROID_DPAD_LEFT: u32 = 21;
+const ANDROID_DPAD_RIGHT: u32 = 22;
+/// How far the pointer may move between a button press and release and still count as a click.
+const CLICK_TOLERANCE: i32 = 40;
 
 const EVIOCGRAB: u32 = 0x4004_4590;
 const EVIOCGABS: u32 = 0x8018_4540;
@@ -92,6 +99,18 @@ fn event(kind: u16, code: u16, value: i32) -> [u8; EVENT_SIZE] {
     bytes
 }
 
+/// The Android keycode a TV DPAD key on the remote should activate on the box.
+fn android_dpad(code: u16) -> Option<u32> {
+    Some(match code {
+        28 => ANDROID_DPAD_CENTER, // Enter
+        103 => ANDROID_DPAD_UP,
+        105 => ANDROID_DPAD_LEFT,
+        106 => ANDROID_DPAD_RIGHT,
+        108 => ANDROID_DPAD_DOWN,
+        _ => return None,
+    })
+}
+
 /// The pointer on the box, driven through the helper running there.
 struct Pointer {
     address: String,
@@ -103,6 +122,8 @@ struct Pointer {
     ready: bool,
     retry_at: Instant,
     pressed: bool,
+    /// The box position where the button went down, to tell a click from a drag.
+    pressed_target: (i32, i32),
     /// Position in the remote's coordinates, and the extent of those and of the box's screen.
     position: (i32, i32),
     remote_size: (i32, i32),
@@ -203,6 +224,7 @@ impl Pointer {
     fn press(&mut self) {
         if !self.pressed {
             let (x, y) = self.target();
+            self.pressed_target = (x, y);
             self.pressed = self.send(format!("down {x} {y}"), false);
         }
     }
@@ -338,6 +360,7 @@ fn main() -> io::Result<()> {
         ready: false,
         retry_at: Instant::now(),
         pressed: false,
+        pressed_target: (0, 0),
         position: (0, 0),
         remote_size: (axis_maximum(&slots[0], ABS_X), axis_maximum(&slots[0], ABS_Y)),
         box_size: (1920, 1080),
@@ -443,6 +466,14 @@ fn main() -> io::Result<()> {
                             0 => {
                                 pointer.release();
                                 pointer.point();
+                                // A click is a press and release without moving much; the box's
+                                // Leanback UI only opens a focused item on DPAD_CENTER, not on a
+                                // mouse click, so send it as the box sees a real remote's OK.
+                                let (x, y) = pointer.target();
+                                let (px, py) = pointer.pressed_target;
+                                if (x - px).abs() < CLICK_TOLERANCE && (y - py).abs() < CLICK_TOLERANCE {
+                                    pointer.tap_key(ANDROID_DPAD_CENTER);
+                                }
                             }
                             _ => {}
                         }
@@ -456,7 +487,13 @@ fn main() -> io::Result<()> {
                     // A tap goes to the box; a hold is handed to the TV once it lasts long enough.
                     (EV_KEY, LG_HOME) if value == 1 => home_at = Some(now),
                     (EV_KEY, LG_HOME) if value == 0 && home_at.take().is_some() => pointer.tap_key(ANDROID_HOME),
-                    (EV_KEY, code) if value == 1 && (DPAD_KEYS.contains(&code) || code == LG_CURSOR_HIDDEN) => pointer.leave(),
+                    (EV_KEY, code) if value == 1 && (DPAD_KEYS.contains(&code) || code == LG_CURSOR_HIDDEN) => {
+                        pointer.leave();
+                        // Move the box's focus with the remote's arrows, as a real remote would.
+                        if let Some(android) = android_dpad(code) {
+                            pointer.tap_key(android);
+                        }
+                    }
                     _ => {}
                 }
             }
