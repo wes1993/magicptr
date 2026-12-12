@@ -452,7 +452,13 @@ fn main() -> io::Result<()> {
                 let kind = u16::from_ne_bytes(raw[EVENT_SIZE - 8..EVENT_SIZE - 6].try_into().unwrap());
                 let code = u16::from_ne_bytes(raw[EVENT_SIZE - 6..EVENT_SIZE - 4].try_into().unwrap());
                 let value = i32::from_ne_bytes(raw[EVENT_SIZE - 4..].try_into().unwrap());
-                if !matches!((kind, code), (EV_KEY, BTN_LEFT) | (EV_KEY, LG_HOME) | (EV_REL, REL_WHEEL)) {
+                let is_dpad = kind == EV_KEY && DPAD_KEYS.contains(&code);
+                if !matches!((kind, code), (EV_KEY, BTN_LEFT) | (EV_KEY, LG_HOME) | (EV_REL, REL_WHEEL))
+                    // While the box is in front, the arrows are sent to the box directly; feeding
+                    // them to the TV too would have the TV forward them over CEC once more, moving
+                    // the box's focus twice.
+                    && !(active && is_dpad)
+                {
                     passed.extend(raw);
                 }
                 match (kind, code) {
