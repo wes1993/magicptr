@@ -64,8 +64,6 @@ const ANDROID_DPAD_UP: u32 = 19;
 const ANDROID_DPAD_DOWN: u32 = 20;
 const ANDROID_DPAD_LEFT: u32 = 21;
 const ANDROID_DPAD_RIGHT: u32 = 22;
-/// How far the pointer may move between a button press and release and still count as a click.
-const CLICK_TOLERANCE: i32 = 40;
 
 const EVIOCGRAB: u32 = 0x4004_4590;
 const EVIOCGABS: u32 = 0x8018_4540;
@@ -122,8 +120,8 @@ struct Pointer {
     ready: bool,
     retry_at: Instant,
     pressed: bool,
-    /// The box position where the button went down, to tell a click from a drag.
-    pressed_target: (i32, i32),
+    /// Whether the mouse button has actually been sent down (only once a press becomes a drag).
+    down_sent: bool,
     /// Position in the remote's coordinates, and the extent of those and of the box's screen.
     position: (i32, i32),
     remote_size: (i32, i32),
@@ -171,6 +169,7 @@ impl Pointer {
         if self.adb.take().is_some() {
             self.ready = false;
             self.pressed = false;
+            self.down_sent = false;
             log!("disconnected from box{}{reason}", if reason.is_empty() { "" } else { ": " });
         }
     }
@@ -218,22 +217,28 @@ impl Pointer {
 
     fn point(&mut self) {
         let (x, y) = self.target();
+        if self.pressed && !self.down_sent {
+            // The press became a drag: start the mouse button now that it is moving.
+            self.down_sent = self.send(format!("down {x} {y}"), false);
+        }
         self.send(format!("{} {x} {y}", if self.pressed { "move" } else { "hover" }), true);
     }
 
     fn press(&mut self) {
         if !self.pressed {
-            let (x, y) = self.target();
-            self.pressed_target = (x, y);
-            self.pressed = self.send(format!("down {x} {y}"), false);
+            self.pressed = true;
+            self.down_sent = false; // wait to see if this becomes a drag
         }
     }
 
     fn release(&mut self) {
         if self.pressed {
-            let (x, y) = self.target();
-            self.send(format!("up {x} {y}"), false);
+            if self.down_sent {
+                let (x, y) = self.target();
+                self.send(format!("up {x} {y}"), false);
+            }
             self.pressed = false;
+            self.down_sent = false;
         }
     }
 
@@ -360,7 +365,7 @@ fn main() -> io::Result<()> {
         ready: false,
         retry_at: Instant::now(),
         pressed: false,
-        pressed_target: (0, 0),
+        down_sent: false,
         position: (0, 0),
         remote_size: (axis_maximum(&slots[0], ABS_X), axis_maximum(&slots[0], ABS_Y)),
         box_size: (1920, 1080),
@@ -470,15 +475,19 @@ fn main() -> io::Result<()> {
                         match value {
                             1 => pointer.press(),
                             0 => {
+                                let was_click = pointer.pressed && !pointer.down_sent;
                                 pointer.release();
                                 pointer.point();
-                                // A click is a press and release without moving much; the box's
-                                // Leanback UI only opens a focused item on DPAD_CENTER, not on a
-                                // mouse click, so send it as the box sees a real remote's OK.
-                                let (x, y) = pointer.target();
-                                let (px, py) = pointer.pressed_target;
-                                if (x - px).abs() < CLICK_TOLERANCE && (y - py).abs() < CLICK_TOLERANCE {
+                                if was_click {
+                                    // A click activates the focused item as a real remote's OK
+                                    // would (Leanback cards only open on DPAD_CENTER), then still
+                                    // clicks with the mouse so native views (the settings gear)
+                                    // open too. The mouse click is sent last so it cannot steal
+                                    // the focus before DPAD_CENTER lands on the card.
                                     pointer.tap_key(ANDROID_DPAD_CENTER);
+                                    let (x, y) = pointer.target();
+                                    pointer.send(format!("down {x} {y}"), false);
+                                    pointer.send(format!("up {x} {y}"), false);
                                 }
                             }
                             _ => {}
