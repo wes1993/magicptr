@@ -62,14 +62,14 @@ public final class MagicPtr {
                     leave();
                     downTime = SystemClock.uptimeMillis();
                     motion(downTime, MotionEvent.ACTION_DOWN, x, y, 0, MotionEvent.BUTTON_PRIMARY);
-                    motion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_BUTTON_PRESS, x, y, 0, MotionEvent.BUTTON_PRIMARY);
+                    motion(downTime, MotionEvent.ACTION_BUTTON_PRESS, x, y, 0, MotionEvent.BUTTON_PRIMARY);
                     break;
                 case "move":
                     motion(downTime, MotionEvent.ACTION_MOVE, x, y, 0, MotionEvent.BUTTON_PRIMARY);
                     break;
                 case "up":
                     // The release goes out as BUTTON_RELEASE then UP, mirroring a real mouse.
-                    motion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_BUTTON_RELEASE, x, y, 0, MotionEvent.BUTTON_PRIMARY);
+                    motion(downTime, MotionEvent.ACTION_BUTTON_RELEASE, x, y, 0, MotionEvent.BUTTON_PRIMARY);
                     motion(downTime, MotionEvent.ACTION_UP, x, y, 0, 0);
                     break;
                 case "scroll":
