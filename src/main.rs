@@ -9,7 +9,7 @@
 mod adb;
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
@@ -306,6 +306,35 @@ fn app_ids(line: &str) -> Vec<&str> {
     line.split(r#""appId":""#).skip(1).filter_map(|rest| rest.split('"').next()).collect()
 }
 
+/// Asks what the TV draws over the current app: the home screen reports `"currentState":
+/// "home"`, nothing on top `"none"`. The home does not change the foreground app, so this is
+/// what tells it apart from the box's input. The service sends no notifications, hence asking
+/// again instead of subscribing; luna-send prints the reply with `-i` and is then killed.
+fn current_state() -> Option<String> {
+    let mut command = Command::new("luna-send");
+    command
+        .args(["-i", "-f", "luna://com.webos.surfacemanager/getCurrentState", "{}"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().ok()?;
+    let mut reader = io::BufReader::new(child.stdout.take()?);
+    let mut found = None;
+    let mut line = String::new();
+    while reader.read_line(&mut line).is_ok_and(|read| read > 0) {
+        let rest = line.split(r#""currentState":"#).nth(1);
+        if let Some(rest) = rest {
+            let value = rest.split(',').next().unwrap_or(rest).trim().trim_matches('"');
+            found = Some(value.to_string());
+            break;
+        }
+        line.clear();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    found
+}
+
 fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if !(2..=3).contains(&args.len()) {
@@ -349,13 +378,22 @@ fn main() -> io::Result<()> {
     let mut wheel_left = 0.0; // notches the wheel turned that are still to be scrolled
     let mut wheel_stepped = Instant::now();
     let mut home_at: Option<Instant> = None; // when Home went down, while undecided between box and TV
+    // The TV's own UI (home, menus) can open over the box's input without the input app leaving
+    // the foreground. Keys and pointer belong to the TV while it is up.
+    let mut tv_ui: Option<String> = None; // the TV's own UI on top, by getCurrentState name
+    let mut state_check_after = Instant::now(); // when to ask the TV again while a TV UI is up
+    // Home was handed to the TV: the remote is let go only once Home is released, or the TV
+    // would get the key's repeats and its home would close at once.
+    let mut let_go_at: Option<Instant> = None;
 
     let turns = Arc::new(AtomicU64::new(0));
     watch_main_loop(turns.clone());
 
     loop {
         turns.fetch_add(1, Ordering::Relaxed);
-        if active {
+        // Hold the remote only for the box; the TV gets it back while its own UI is up.
+        let fwd = active && tv_ui.is_none();
+        if fwd {
             pointer.connect();
             // A previous instance may still be exiting with the grab; this retries until it is gone.
             grabbed = grabbed || grab(&slots[remote], true);
@@ -368,7 +406,7 @@ fn main() -> io::Result<()> {
         let mut polled: Vec<libc::pollfd> = fds.iter().map(|&fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
         let timeout = if wheel_left != 0.0 {
             FRAME
-        } else if home_at.is_some() || pointer.connecting.is_some() {
+        } else if home_at.is_some() || pointer.connecting.is_some() || tv_ui.is_some() {
             Duration::from_millis(100)
         } else {
             Duration::from_secs(1)
@@ -389,14 +427,42 @@ fn main() -> io::Result<()> {
             luna_buf.extend(&chunk[..read]);
             while let Some(end) = luna_buf.iter().position(|&byte| byte == b'\n') {
                 let line: Vec<u8> = luna_buf.drain(..=end).collect();
-                let now_active = app_ids(&String::from_utf8_lossy(&line)) == [app];
+                let text = String::from_utf8_lossy(&line);
+                let now_active = app_ids(&text) == [app];
                 if now_active != active {
                     active = now_active;
                     log!("box input {} foreground", if active { "in" } else { "left" });
                     (wheel_left, home_at) = (0.0, None);
+                    // The home does not change the foreground app, so a change means any TV UI
+                    // that was up is gone (or an app opened over it).
+                    tv_ui = None;
                     if !active {
                         grabbed = grabbed && !grab(&slots[remote], false);
                         pointer.disconnect();
+                    }
+                }
+            }
+        }
+
+        // Home was handed over but its release has not come: let go anyway after a moment.
+        if let_go_at.is_some_and(|at| now - at > Duration::from_secs(2)) {
+            let_go_at = None;
+            grabbed = grabbed && !grab(&slots[remote], false);
+        }
+        // What the TV draws on top changes without notice, so it is asked again while a TV UI
+        // is up, to catch the moment it closes.
+        if tv_ui.is_some() && now >= state_check_after {
+            state_check_after = now + Duration::from_millis(500);
+            if let Some(name) = current_state() {
+                // "none": nothing on top. Anything else is the TV's UI in charge of the screen.
+                let now_tv_ui = (name != "none").then_some(name);
+                // While Home is still held the remote is not let go yet (see let_go_at).
+                if now_tv_ui != tv_ui {
+                    tv_ui = now_tv_ui;
+                    log!("TV UI {}", tv_ui.as_deref().map_or("closed", |id| id));
+                    (wheel_left, home_at) = (0.0, None);
+                    if tv_ui.is_none() {
+                        let_go_at = None;
                     }
                 }
             }
@@ -420,7 +486,7 @@ fn main() -> io::Result<()> {
                     sink = remote;
                 }
                 remote = index;
-                grabbed = active && grab(slot, true);
+                grabbed = fwd && grab(slot, true);
                 log!("remote is on slot {remote}");
             }
             let mut passed = Vec::new();
@@ -435,7 +501,12 @@ fn main() -> io::Result<()> {
                 match (kind, code) {
                     (EV_ABS, ABS_X) => (pointer.position.0, moved) = (value, true),
                     (EV_ABS, ABS_Y) => (pointer.position.1, moved) = (value, true),
-                    _ if !active => {}
+                    // Home handed to the TV and now released: the remote goes back to it.
+                    (EV_KEY, LG_HOME) if value == 0 && let_go_at.is_some() => {
+                        let_go_at = None;
+                        grabbed = grabbed && !grab(&slots[remote], false);
+                    }
+                    _ if !fwd => {}
                     (EV_KEY, BTN_LEFT) => {
                         pointer.point();
                         match value {
@@ -460,10 +531,10 @@ fn main() -> io::Result<()> {
                     _ => {}
                 }
             }
-            if active && !passed.is_empty() {
+            if fwd && !passed.is_empty() {
                 feed(&slots[sink], &passed)?;
             }
-            if active && moved {
+            if fwd && moved {
                 pointer.point();
             }
         }
@@ -472,6 +543,15 @@ fn main() -> io::Result<()> {
             home_at = None;
             for value in [1, 0] {
                 feed(&slots[sink], &[event(EV_KEY, LG_HOME, value), event(0, 0, 0)].concat())?;
+            }
+            // The TV's home is opening: do not forward anything to the box until it closes.
+            // The remote is let go once Home is released (see let_go_at).
+            if tv_ui.is_none() {
+                tv_ui = Some("home".into());
+                state_check_after = now + Duration::from_millis(800); // let the home open first
+                let_go_at = Some(now);
+                pointer.disconnect();
+                log!("TV UI home");
             }
         }
         if wheel_left != 0.0 {
