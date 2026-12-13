@@ -31,15 +31,21 @@ const USAGE: &str = "usage: magicptr BOX_HOST[:PORT] WEBOS_APP_ID [KEY_FILE]
 
 static HELPER_BINARY: &[u8] = include_bytes!("../helper-native/magicptr-helper");
 const HELPER_PATH: &str = "/data/local/tmp/magicptr-helper-run";
-/// The binary lands here first, so the running helper's own file is never overwritten while it
-/// is still mapped.
-const HELPER_UPLOAD_PATH: &str = "/data/local/tmp/magicptr-helper.new";
+/// Each attempt uploads to a name of its own, so a stale or concurrent upload can never mix into
+/// the file this attempt is writing.
+fn helper_upload_path() -> String {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("/data/local/tmp/magicptr-helper-{unique}.upload")
+}
 /// Ends helpers left behind by connections that died without the box noticing (by exact name, so
 /// it cannot match the shell running this), then runs the fresh upload from a name of its own.
 /// The run path is never reused, so a copy that is still mapped can never make it fail with
 /// "Text file busy"; the previous run files are cleaned up by the next start.
 const HELPER_COMMAND: &str =
-    "exec:pkill -9 -x magicptr-helper-run; rm -f /data/local/tmp/magicptr-helper-run-*; chmod 755 /data/local/tmp/magicptr-helper.new; run=/data/local/tmp/magicptr-helper-run-$$; cp -f /data/local/tmp/magicptr-helper.new $run || mv -f /data/local/tmp/magicptr-helper.new $run; sync; chmod 755 $run; wm size; PATH=/debug_ramdisk:$PATH exec su -c $run";
+    "exec:pkill -9 -x magicptr-helper-run; rm -f /data/local/tmp/magicptr-helper-*.upload; run=/data/local/tmp/magicptr-helper-run-$$; cp -f {upload} $run || mv -f {upload} $run; sync; chmod 755 $run; wm size; PATH=/debug_ramdisk:$PATH exec su -c $run";
 
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 /// Time constant with which a wheel notch is spread into a smooth scroll.
@@ -159,8 +165,9 @@ impl Pointer {
             let (address, key) = (self.address.clone(), self.key.clone());
             thread::spawn(move || {
                 let connected = Adb::connect(&address, &key).and_then(|mut adb| {
-                    adb.push(HELPER_UPLOAD_PATH, HELPER_BINARY)?;
-                    adb.open(HELPER_COMMAND)?;
+                    let upload = helper_upload_path();
+                    adb.push(&upload, HELPER_BINARY)?;
+                    adb.open(&HELPER_COMMAND.replace("{upload}", &upload))?;
                     Ok(adb)
                 });
                 let _ = sender.send(connected);
