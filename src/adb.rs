@@ -25,12 +25,12 @@ const AUTH_RSAPUBLICKEY: u32 = 3;
 /// adbd accepts up to 256 KiB per message, but the shell service refuses chunks that large; 64
 /// KiB is safe and still 16x fewer round trips than the original 4 KiB, which made the helper
 /// upload stall into "Text file busy" while the next attempt ran.
-const MAX_PAYLOAD: usize = 64 * 1024;
+const MAX_PAYLOAD: usize = 32 * 1024;
 const SHA1_DIGEST_INFO: [u8; 15] = [
     0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14,
 ];
 
-const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+const REPLY_TIMEOUT: Duration = Duration::from_secs(15);
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
 const ACK_TIMEOUT: Duration = Duration::from_secs(4);
 
@@ -172,7 +172,14 @@ impl Adb {
         loop {
             let (got, arg0, arg1, _) = self.receive(REPLY_TIMEOUT)?;
             if arg1 == self.local_id {
-                return if got == command { Ok(arg0) } else { Err(error("box refused the request")) };
+                if got == command {
+                    return Ok(arg0);
+                }
+                // A WRTE on this stream while waiting for OKAY is the box still talking; ignore.
+                if got == A_WRTE {
+                    continue;
+                }
+                return Err(error(format!("box refused the request ({got:#010x})")));
             }
         }
     }
@@ -213,6 +220,10 @@ impl Adb {
     /// Writes `data` to the file at `path` on the box.
     pub fn push(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
         self.open(&format!("exec:cat > {path}"))?;
+        // The box may take its time writing a large file; an upload must not be cut short by
+        // the small timeout the main loop needs.
+        self.sock.set_read_timeout(Some(Duration::from_secs(20)))?;
+        self.sock.set_write_timeout(Some(Duration::from_secs(20)))?;
         for chunk in data.chunks(MAX_PAYLOAD) {
             self.send(A_WRTE, self.local_id, self.remote_id, chunk)?;
             self.expect(A_OKAY)?;
