@@ -146,9 +146,10 @@ static WATCHER: AtomicI32 = AtomicI32::new(0);
 
 #[macro_export]
 macro_rules! log {
-    ($($arg:tt)*) => {
-        println!("{} {}", $crate::clock(), format!($($arg)*))
-    };
+    ($($arg:tt)*) => {{
+        println!("{} {}", $crate::clock(), format!($($arg)*));
+        let _ = std::io::stdout().flush();
+    }};
 }
 
 pub fn clock() -> String {
@@ -417,17 +418,20 @@ fn app_ids(line: &str) -> Vec<&str> {
 }
 
 fn main() -> io::Result<()> {
-    // Only one magicptr may hold the remote at a time; kill any that is already running, then
-    // keep our own pidfile so the next start can do the same. Without this a restarted instance
-    // used to run alongside the old ones, which fought over the remote and left it dead.
-    let pidfile = PathBuf::from("/tmp/magicptr.pid");
-    if let Ok(parent) = std::fs::read_to_string(&pidfile) {
-        if let Ok(older) = parent.trim().parse::<i32>() {
-            if older > 0 && older != std::process::id() as i32 {
-                unsafe { libc::kill(older, libc::SIGTERM) };
-            }
+    // Only one magicptr may hold the remote at a time: take an exclusive lock so a second start
+    // refuses to run instead of fighting the first over the evdev grab (which left the remote
+    // dead). The lock disappears automatically when we exit.
+    let mut lock = OpenOptions::new().create(true).read(true).write(true).open("/tmp/magicptr.lock")?;
+    unsafe {
+        if libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) != 0 {
+            eprintln!("another magicptr instance is already running; refusing to start");
+            std::process::exit(3);
         }
     }
+    lock.set_len(0)?;
+    writeln!(lock, "{}", std::process::id())?;
+
+    let pidfile = PathBuf::from("/tmp/magicptr.pid");
     std::fs::write(&pidfile, std::process::id().to_string())?;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
