@@ -56,6 +56,12 @@ const ABS_Y: u16 = 1;
 /// Enter, up, left, right, down: these hide the TV's cursor.
 const DPAD_KEYS: [u16; 5] = [28, 103, 105, 106, 108];
 const LG_HOME: u16 = 0x305;
+/// The menu (gear) key: it opens the TV's quick menu over whatever is in front.
+const LG_MENU: u16 = 139;
+/// The back key, in the kernel's code and in the one this remote sends.
+const LG_BACK: [u16; 2] = [158, 0x19c];
+/// The exit key, another way out of the TV's UI.
+const LG_EXIT: u16 = 174;
 /// Sent by the TV itself when its cursor fades out.
 const LG_CURSOR_HIDDEN: u16 = 0x4af;
 const ANDROID_HOME: u32 = 3; // KeyEvent.KEYCODE_HOME
@@ -389,6 +395,9 @@ fn main() -> io::Result<()> {
     // Home was handed to the TV: the remote is let go only once Home is released, or the TV
     // would get the key's repeats and its home would close at once.
     let mut let_go_at: Option<Instant> = None;
+    // The TV's quick menu is an overlay no API reports: the menu key hands the remote to
+    // the TV and the next menu or back key takes it back, while the box's input is in front.
+    let mut menu_mode = false;
 
     let turns = Arc::new(AtomicU64::new(0));
     watch_main_loop(turns.clone());
@@ -396,7 +405,7 @@ fn main() -> io::Result<()> {
     loop {
         turns.fetch_add(1, Ordering::Relaxed);
         // Hold the remote only for the box; the TV gets it back while its own UI is up.
-        let fwd = active && tv_ui.is_none();
+        let fwd = active && tv_ui.is_none() && !menu_mode;
         if fwd {
             pointer.connect();
             // A previous instance may still be exiting with the grab; this retries until it is gone.
@@ -438,8 +447,11 @@ fn main() -> io::Result<()> {
                     log!("box input {} foreground", if active { "in" } else { "left" });
                     (wheel_left, home_at) = (0.0, None);
                     // The home does not change the foreground app, so a change means any TV UI
-                    // that was up is gone (or an app opened over it).
+                    // that was up is gone (or an app opened over it). The quick menu's
+                    // hand-over only counts while the box's input is what is in front: the
+                    // TV's settings app winning the foreground wins over it.
                     tv_ui = None;
+                    menu_mode = false;
                     if !active {
                         grabbed = grabbed && !grab(&slots[remote], false);
                         pointer.disconnect();
@@ -521,6 +533,28 @@ fn main() -> io::Result<()> {
                     (EV_KEY, LG_HOME) if value == 0 && let_go_at.is_some() => {
                         let_go_at = None;
                         grabbed = grabbed && !grab(&slots[remote], false);
+                    }
+                    // The TV's quick menu is an overlay no API reports: the menu key hands
+                    // the remote to the TV and the next menu, back or exit key takes it back.
+                    // Only while the box's input is what is in front: once the TV's settings
+                    // app has the foreground, the rule above wins and this one is over.
+                    (EV_KEY, code)
+                        if value == 1
+                            && active
+                            && (code == LG_MENU || (menu_mode && (LG_BACK.contains(&code) || code == LG_EXIT))) =>
+                    {
+                        menu_mode = code == LG_MENU && !menu_mode;
+                        log!("TV menu {}", if menu_mode { "open: remote handed back to the TV" } else { "closed" });
+                        if menu_mode {
+                            grabbed = grabbed && !grab(&slots[remote], false);
+                        }
+                    }
+                    // Home from the quick menu opens the TV's home: let that rule take over.
+                    (EV_KEY, LG_HOME) if value == 1 && menu_mode => {
+                        menu_mode = false;
+                        tv_ui = Some("home".into());
+                        state_check_after = now + Duration::from_millis(800);
+                        log!("TV menu left by Home");
                     }
                     _ if !fwd => {}
                     // Cursor hidden (the arrows were used): OK opens the item that has the
