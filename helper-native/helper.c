@@ -31,7 +31,6 @@
 #define HEIGHT 1080
 
 static int mouse = -1, keyboard = -1;
-static int last_x = -1, last_y = -1;
 
 static void emit(int fd, int type, int code, int value) {
     struct input_event ev;
@@ -53,12 +52,13 @@ static int open_device(const char *name, unsigned short product, int pointer, in
         return -1;
     }
     if (pointer) {
-        ioctl(fd, UI_SET_EVBIT, EV_REL);
-        ioctl(fd, UI_SET_RELBIT, REL_X);
-        ioctl(fd, UI_SET_RELBIT, REL_Y);
-        ioctl(fd, UI_SET_RELBIT, REL_WHEEL);
+        ioctl(fd, UI_SET_EVBIT, EV_ABS);
+        ioctl(fd, UI_SET_ABSBIT, ABS_X);
+        ioctl(fd, UI_SET_ABSBIT, ABS_Y);
         ioctl(fd, UI_SET_EVBIT, EV_KEY);
         ioctl(fd, UI_SET_KEYBIT, BTN_LEFT);
+        ioctl(fd, UI_SET_EVBIT, EV_REL);
+        ioctl(fd, UI_SET_RELBIT, REL_WHEEL);
     }
     if (buttons) {
         ioctl(fd, UI_SET_EVBIT, EV_KEY);
@@ -82,6 +82,12 @@ static int open_device(const char *name, unsigned short product, int pointer, in
     setup.id.vendor = 0x1209;
     setup.id.product = product;
     setup.id.version = 1;
+    if (pointer) {
+        struct uinput_abs_setup x = {.code = ABS_X, .absinfo = {.minimum = 0, .maximum = WIDTH - 1}};
+        struct uinput_abs_setup y = {.code = ABS_Y, .absinfo = {.minimum = 0, .maximum = HEIGHT - 1}};
+        ioctl(fd, UI_ABS_SETUP, &x);
+        ioctl(fd, UI_ABS_SETUP, &y);
+    }
     if (ioctl(fd, UI_DEV_SETUP, &setup) < 0) {
         perror("UI_DEV_SETUP");
         close(fd);
@@ -100,24 +106,9 @@ static void move_to(int x, int y) {
     if (y < 0) y = 0;
     if (x >= WIDTH) x = WIDTH - 1;
     if (y >= HEIGHT) y = HEIGHT - 1;
-    if (last_x < 0 || last_y < 0) {
-        last_x = x;
-        last_y = y;
-    }
-    int dx = x - last_x;
-    int dy = y - last_y;
-    last_x = x;
-    last_y = y;
-    if (dx || dy) {
-        emit(mouse, EV_REL, REL_X, dx);
-        emit(mouse, EV_REL, REL_Y, dy);
-        sync_now(mouse);
-    }
-}
-
-static void reset_pointer(void) {
-    last_x = -1;
-    last_y = -1;
+    emit(mouse, EV_ABS, ABS_X, x);
+    emit(mouse, EV_ABS, ABS_Y, y);
+    sync_now(mouse);
 }
 
 /**
@@ -174,7 +165,7 @@ int main(void) {
             emit(mouse, EV_REL, REL_WHEEL, (int) v);
             sync_now(mouse);
         } else if (!strcmp(word, "leave")) {
-            reset_pointer();
+            /* Nothing to do: the box draws its own pointer. */
         } else if (!strcmp(word, "key")) {
             code = linux_key((int) x);
             if (code == 0) {
