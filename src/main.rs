@@ -583,24 +583,24 @@ fn main() -> io::Result<()> {
                     (EV_ABS, ABS_X) => (pointer.position.0, moved) = (value, true),
                     (EV_ABS, ABS_Y) => (pointer.position.1, moved) = (value, true),
                     _ if !active && !is_zero => {}
-                    (EV_KEY, BTN_LEFT) => {
-                        pointer.point();
-                        match value {
-                            1 => pointer.press(),
-                            0 => {
-                                let was_click = pointer.pressed && !pointer.down_sent;
-                                pointer.release();
-                                pointer.point();
-                                if was_click {
-                                    // OK activates the focused item, exactly as the TV remote's
-                                    // OK does. A mouse click is deliberately NOT sent: it would
-                                    // move the box's focus to wherever the cursor happens to be,
-                                    // and the launcher's cards only open on DPAD_CENTER anyway.
-                                    pointer.tap_key(ANDROID_DPAD_CENTER);
-                                }
-                            }
-                            _ => {}
+                    (EV_KEY, BTN_LEFT) => match value {
+                        1 => {
+                            pointer.point();
+                            pointer.press();
                         }
+                        0 => {
+                            let was_click = pointer.pressed && !pointer.down_sent;
+                            pointer.release();
+                            pointer.point();
+                            if was_click {
+                                // OK activates the focused item, exactly as the TV remote's
+                                // OK does. A mouse click is deliberately NOT sent: it would
+                                // move the box's focus to wherever the cursor happens to be,
+                                // and the launcher's cards only open on DPAD_CENTER anyway.
+                                pointer.tap_key(ANDROID_DPAD_CENTER);
+                            }
+                        }
+                        _ => {}
                     }
                     (EV_REL, REL_WHEEL) if !pointer.pressed => {
                         if wheel_left == 0.0 {
