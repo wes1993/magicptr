@@ -485,6 +485,8 @@ fn main() -> io::Result<()> {
     let mut zero_at: Option<Instant> = None; // when "0" went down, while undecided whether it is a pause
     let mut paused = false; // set by holding "0": the remote is back with the TV
     let mut pause_until: Option<Instant> = None;
+    let mut pointer_hovering = false; // true while the LG cursor is visible/moving
+    let mut ok_uses_pointer = false; // whether the current OK press should click the pointer
 
     let turns = Arc::new(AtomicU64::new(0));
     watch_main_loop(turns.clone());
@@ -532,6 +534,10 @@ fn main() -> io::Result<()> {
                     active = want;
                     log!("box input {} foreground", if active { "in" } else { "left" });
                     (wheel_left, home_at) = (0.0, None);
+                    if !active {
+                        pointer_hovering = false;
+                        ok_uses_pointer = false;
+                    }
                     if !active {
                         // While paused, keep holding the remote so the resume tap reaches us.
                         grabbed = if paused { true } else { grabbed && !grab(&slots[remote], false) };
@@ -584,16 +590,31 @@ fn main() -> io::Result<()> {
                     passed.extend(raw);
                 }
                 match (kind, code) {
-                    (EV_ABS, ABS_X) => (pointer.position.0, moved) = (value, true),
-                    (EV_ABS, ABS_Y) => (pointer.position.1, moved) = (value, true),
+                    (EV_ABS, ABS_X) => {
+                        (pointer.position.0, moved) = (value, true);
+                        pointer_hovering = true;
+                    }
+                    (EV_ABS, ABS_Y) => {
+                        (pointer.position.1, moved) = (value, true);
+                        pointer_hovering = true;
+                    }
                     _ if !active && !is_zero => {}
                     (EV_KEY, BTN_LEFT) => match value {
                         1 => {
-                            pointer.point();
-                            pointer.press();
+                            ok_uses_pointer = pointer_hovering;
+                            if ok_uses_pointer {
+                                pointer.point();
+                                pointer.press();
+                            }
                         }
                         0 => {
-                            pointer.release();
+                            if ok_uses_pointer {
+                                pointer.release();
+                                pointer.point();
+                            } else {
+                                pointer.tap_key(ANDROID_DPAD_CENTER);
+                            }
+                            ok_uses_pointer = false;
                         }
                         _ => {}
                     }
@@ -616,12 +637,15 @@ fn main() -> io::Result<()> {
                             // Let go of the remote: plain TV control, no cursor on the box.
                             grabbed = grabbed && !grab(&slots[remote], false);
                             pointer.disconnect();
+                            pointer_hovering = false;
+                            ok_uses_pointer = false;
                             active = false;
                             log!("paused for {}s: remote handed back to the TV", PAUSE_FOR.as_secs());
                         }
                     }
                     (EV_KEY, code) if value == 1 && (DPAD_KEYS.contains(&code) || code == LG_CURSOR_HIDDEN) => {
                         pointer.leave();
+                        pointer_hovering = false;
                         // Move the box's focus with the remote's arrows, as a real remote would.
                         if let Some(android) = android_dpad(code) {
                             pointer.tap_key(android);
