@@ -30,15 +30,17 @@ const USAGE: &str = "usage: magicptr BOX_HOST[:PORT] WEBOS_APP_ID [KEY_FILE]
   KEY_FILE         where to keep the key the box trusts (default: adbkey next to this program)";
 
 static HELPER_BINARY: &[u8] = include_bytes!("../helper-native/magicptr-helper");
-const HELPER_PATH: &str = "/data/local/tmp/magicptr-helper";
+const HELPER_PATH: &str = "/data/local/tmp/magicptr-helper-run";
 /// The binary lands here first, so the running helper's own file is never overwritten while it
 /// is still mapped.
 const HELPER_UPLOAD_PATH: &str = "/data/local/tmp/magicptr-helper.new";
 /// Ends helpers left behind by connections that died without the box noticing (by exact name, so
 /// it cannot match the shell running this), moves the new binary into place once it is free, and
 /// runs it as root, since /dev/uinput is root-only. `su` lives under /debug_ramdisk on Magisk.
+/// The running copy is never touched: each start runs from a fresh path, so a binary that is
+/// still mapped cannot make the move fail with "Text file busy".
 const HELPER_COMMAND: &str =
-    "exec:pkill -9 -x magicptr-helper; rm -f /data/local/tmp/magicptr-helper; i=0; while [ $i -lt 50 ] && ! mv -f /data/local/tmp/magicptr-helper.new /data/local/tmp/magicptr-helper 2>/dev/null; do i=$((i+1)); sleep 0.1; done; chmod 755 /data/local/tmp/magicptr-helper; wm size; PATH=/debug_ramdisk:$PATH exec su -c /data/local/tmp/magicptr-helper";
+    "exec:pkill -9 -x magicptr-helper-run; rm -f /data/local/tmp/magicptr-helper-run; chmod 755 /data/local/tmp/magicptr-helper.new; mv -f /data/local/tmp/magicptr-helper.new /data/local/tmp/magicptr-helper-run || cp -f /data/local/tmp/magicptr-helper.new /data/local/tmp/magicptr-helper-run; chmod 755 /data/local/tmp/magicptr-helper-run; wm size; PATH=/debug_ramdisk:$PATH exec su -c /data/local/tmp/magicptr-helper-run";
 
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 /// Time constant with which a wheel notch is spread into a smooth scroll.
