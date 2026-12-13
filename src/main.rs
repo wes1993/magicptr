@@ -192,7 +192,7 @@ struct Pointer {
     ready: bool,
     retry_at: Instant,
     pressed: bool,
-    /// Whether the mouse button has actually been sent down (only once a press becomes a drag).
+    /// Whether the helper currently has the button held down.
     down_sent: bool,
     /// Position in the remote's coordinates, and the extent of those and of the box's screen.
     position: (i32, i32),
@@ -301,17 +301,21 @@ impl Pointer {
 
     fn point(&mut self) {
         let (x, y) = self.target();
-        if self.pressed && !self.down_sent {
-            // The press became a drag: start the mouse button now that it is moving.
-            self.down_sent = self.send(format!("down {x} {y}"), false);
+        if self.pressed {
+            if !self.down_sent {
+                self.down_sent = self.send(format!("down {x} {y}"), false);
+            }
+            self.send(format!("move {x} {y}"), true);
+        } else {
+            self.send(format!("hover {x} {y}"), true);
         }
-        self.send(format!("{} {x} {y}", if self.pressed { "move" } else { "hover" }), true);
     }
 
     fn press(&mut self) {
         if !self.pressed {
             self.pressed = true;
-            self.down_sent = false; // wait to see if this becomes a drag
+            let (x, y) = self.target();
+            self.down_sent = self.send(format!("down {x} {y}"), false);
         }
     }
 
@@ -320,9 +324,9 @@ impl Pointer {
             if self.down_sent {
                 let (x, y) = self.target();
                 self.send(format!("up {x} {y}"), false);
+                self.down_sent = false;
             }
             self.pressed = false;
-            self.down_sent = false;
         }
     }
 
@@ -589,16 +593,7 @@ fn main() -> io::Result<()> {
                             pointer.press();
                         }
                         0 => {
-                            let was_click = pointer.pressed && !pointer.down_sent;
                             pointer.release();
-                            pointer.point();
-                            if was_click {
-                                // OK activates the focused item, exactly as the TV remote's
-                                // OK does. A mouse click is deliberately NOT sent: it would
-                                // move the box's focus to wherever the cursor happens to be,
-                                // and the launcher's cards only open on DPAD_CENTER anyway.
-                                pointer.tap_key(ANDROID_DPAD_CENTER);
-                            }
                         }
                         _ => {}
                     }
