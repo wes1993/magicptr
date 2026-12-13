@@ -59,6 +59,7 @@ const LG_HOME: u16 = 0x305;
 /// Sent by the TV itself when its cursor fades out.
 const LG_CURSOR_HIDDEN: u16 = 0x4af;
 const ANDROID_HOME: u32 = 3; // KeyEvent.KEYCODE_HOME
+const ANDROID_DPAD_CENTER: u32 = 23; // KeyEvent.KEYCODE_DPAD_CENTER
 
 const EVIOCGRAB: u32 = 0x4004_4590;
 const EVIOCGABS: u32 = 0x8018_4540;
@@ -382,6 +383,9 @@ fn main() -> io::Result<()> {
     // the foreground. Keys and pointer belong to the TV while it is up.
     let mut tv_ui: Option<String> = None; // the TV's own UI on top, by getCurrentState name
     let mut state_check_after = Instant::now(); // when to ask the TV again while a TV UI is up
+    // The TV hides its cursor while the arrows are used: OK then means the focused item,
+    // not a click where the pointer was left.
+    let mut pointer_hidden = false;
     // Home was handed to the TV: the remote is let go only once Home is released, or the TV
     // would get the key's repeats and its home would close at once.
     let mut let_go_at: Option<Instant> = None;
@@ -499,14 +503,33 @@ fn main() -> io::Result<()> {
                     passed.extend(raw);
                 }
                 match (kind, code) {
-                    (EV_ABS, ABS_X) => (pointer.position.0, moved) = (value, true),
-                    (EV_ABS, ABS_Y) => (pointer.position.1, moved) = (value, true),
+                    (EV_ABS, ABS_X) => {
+                        if value != pointer.position.0 {
+                            moved = true;
+                            pointer_hidden = false; // a moving hand brings the cursor back
+                        }
+                        pointer.position.0 = value;
+                    }
+                    (EV_ABS, ABS_Y) => {
+                        if value != pointer.position.1 {
+                            moved = true;
+                            pointer_hidden = false;
+                        }
+                        pointer.position.1 = value;
+                    }
                     // Home handed to the TV and now released: the remote goes back to it.
                     (EV_KEY, LG_HOME) if value == 0 && let_go_at.is_some() => {
                         let_go_at = None;
                         grabbed = grabbed && !grab(&slots[remote], false);
                     }
                     _ if !fwd => {}
+                    // Cursor hidden (the arrows were used): OK opens the item that has the
+                    // focus, where a mouse click would go to where the pointer was left.
+                    (EV_KEY, BTN_LEFT) if pointer_hidden => {
+                        if value == 0 {
+                            pointer.tap_key(ANDROID_DPAD_CENTER);
+                        }
+                    }
                     (EV_KEY, BTN_LEFT) => {
                         pointer.point();
                         match value {
@@ -527,7 +550,10 @@ fn main() -> io::Result<()> {
                     // A tap goes to the box; a hold is handed to the TV once it lasts long enough.
                     (EV_KEY, LG_HOME) if value == 1 => home_at = Some(now),
                     (EV_KEY, LG_HOME) if value == 0 && home_at.take().is_some() => pointer.tap_key(ANDROID_HOME),
-                    (EV_KEY, code) if value == 1 && (DPAD_KEYS.contains(&code) || code == LG_CURSOR_HIDDEN) => pointer.leave(),
+                    (EV_KEY, code) if value == 1 && (DPAD_KEYS.contains(&code) || code == LG_CURSOR_HIDDEN) => {
+                        pointer.leave();
+                        pointer_hidden = true;
+                    }
                     _ => {}
                 }
             }
