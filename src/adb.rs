@@ -175,8 +175,9 @@ impl Adb {
                 if got == command {
                     return Ok(arg0);
                 }
-                // A WRTE on this stream while waiting for OKAY is the box still talking; ignore.
-                if got == A_WRTE {
+                // A WRTE or OKAY on this stream while waiting for something else is the box still
+                // acknowledging chunks; skip it.
+                if got == A_WRTE || got == A_OKAY {
                     continue;
                 }
                 return Err(error(format!("box refused the request ({got:#010x})")));

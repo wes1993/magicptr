@@ -1,6 +1,6 @@
 [package]
 name = "magicptr"
-version = "0.5.6"
+version = "0.5.7"
 edition = "2021"
 description = "Point and click on an Android TV box with an LG Magic Remote"
 license = "MIT"
