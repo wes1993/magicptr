@@ -417,6 +417,19 @@ fn app_ids(line: &str) -> Vec<&str> {
 }
 
 fn main() -> io::Result<()> {
+    // Only one magicptr may hold the remote at a time; kill any that is already running, then
+    // keep our own pidfile so the next start can do the same. Without this a restarted instance
+    // used to run alongside the old ones, which fought over the remote and left it dead.
+    let pidfile = PathBuf::from("/tmp/magicptr.pid");
+    if let Ok(parent) = std::fs::read_to_string(&pidfile) {
+        if let Ok(older) = parent.trim().parse::<i32>() {
+            if older > 0 && older != std::process::id() as i32 {
+                unsafe { libc::kill(older, libc::SIGTERM) };
+            }
+        }
+    }
+    std::fs::write(&pidfile, std::process::id().to_string())?;
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     if !(2..=3).contains(&args.len()) {
         eprintln!("{USAGE}");
