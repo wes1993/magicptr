@@ -22,9 +22,10 @@ const A_WRTE: u32 = 0x4554_5257;
 const AUTH_TOKEN: u32 = 1;
 const AUTH_SIGNATURE: u32 = 2;
 const AUTH_RSAPUBLICKEY: u32 = 3;
-/// adbd accepts up to 256 KiB per message; the old 4 KiB meant hundreds of round trips for the
-/// helper binary, which made the upload stall into "Text file busy" while the next attempt ran.
-const MAX_PAYLOAD: usize = 256 * 1024;
+/// adbd accepts up to 256 KiB per message, but the shell service refuses chunks that large; 64
+/// KiB is safe and still 16x fewer round trips than the original 4 KiB, which made the helper
+/// upload stall into "Text file busy" while the next attempt ran.
+const MAX_PAYLOAD: usize = 64 * 1024;
 const SHA1_DIGEST_INFO: [u8; 15] = [
     0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14,
 ];
