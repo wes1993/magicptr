@@ -30,22 +30,77 @@ const USAGE: &str = "usage: magicptr BOX_HOST[:PORT] WEBOS_APP_ID [KEY_FILE]
   KEY_FILE         where to keep the key the box trusts (default: adbkey next to this program)";
 
 static HELPER_BINARY: &[u8] = include_bytes!("../helper-native/magicptr-helper");
-const HELPER_PATH: &str = "/data/local/tmp/magicptr-helper-run";
-/// Each attempt uploads to a name of its own, so a stale or concurrent upload can never mix into
-/// the file this attempt is writing.
-fn helper_upload_path() -> String {
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("/data/local/tmp/magicptr-helper-{unique}.upload")
-}
+/// The helper is kept under the version that shipped it, so a box that already has this version
+/// is never asked to take it again: the shell command below only uploads when the file is missing
+/// or a different size.
+const HELPER_VERSIONED: &str = concat!("/data/local/tmp/magicptr-helper-", env!("CARGO_PKG_VERSION"));
 /// Ends helpers left behind by connections that died without the box noticing (by exact name, so
-/// it cannot match the shell running this), then runs the fresh upload from a name of its own.
-/// The run path is never reused, so a copy that is still mapped can never make it fail with
-/// "Text file busy"; the previous run files are cleaned up by the next start.
+/// it cannot match the shell running this), then runs the versioned binary from a name of its
+/// own. The run path is never reused, so a copy still mapped by a dying process can never make
+/// the move fail with "Text file busy".
 const HELPER_COMMAND: &str =
-    "exec:pkill -9 -x magicptr-helper-run; rm -f /data/local/tmp/magicptr-helper-*.upload; run=/data/local/tmp/magicptr-helper-run-$$; cp -f {upload} $run || mv -f {upload} $run; sync; chmod 755 $run; wm size; PATH=/debug_ramdisk:$PATH exec su -c $run";
+    "exec:pkill -9 -x magicptr-helper-run; run=/data/local/tmp/magicptr-helper-run-$$; cp -f {helper} $run || mv -f {helper} $run; sync; chmod 755 $run; wm size; PATH=/debug_ramdisk:$PATH exec su -c $run";
+/// Asks the box whether it already holds the right helper: prints its size and md5, if any.
+fn helper_probe_command() -> String {
+    format!("set -- $(md5sum {HELPER_VERSIONED} 2>/dev/null); echo ${{1:-missing}}")
+}
+/// The helper's own md5, computed once, to compare against what the box reports.
+fn helper_md5() -> String {
+    md5_hex(HELPER_BINARY)
+}
+
+/// MD5 of `data`, in the same lower-case hex `md5sum` prints.
+fn md5_hex(data: &[u8]) -> String {
+    const S: [u32; 64] = [
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9,
+        14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15,
+        21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    ];
+    const K: [u32; 64] = [
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+    ];
+    let mut message = data.to_vec();
+    let bits = (data.len() as u64).wrapping_mul(8);
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend(bits.to_le_bytes());
+
+    let (mut a0, mut b0, mut c0, mut d0) = (0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32);
+    for block in message.chunks(64) {
+        let mut m = [0u32; 16];
+        for (i, word) in block.chunks(4).enumerate() {
+            m[i] = u32::from_le_bytes(word.try_into().unwrap());
+        }
+        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
+        for i in 0..64 {
+            let (f, g) = match i / 16 {
+                0 => ((b & c) | (!b & d), i),
+                1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
+                2 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | !d), (7 * i) % 16),
+            };
+            let f = f.wrapping_add(a).wrapping_add(K[i]).wrapping_add(m[g]);
+            a = d;
+            d = c;
+            c = b;
+            b = b.wrapping_add(f.rotate_left(S[i]));
+        }
+        a0 = a0.wrapping_add(a);
+        b0 = b0.wrapping_add(b);
+        c0 = c0.wrapping_add(c);
+        d0 = d0.wrapping_add(d);
+    }
+    [a0, b0, c0, d0].iter().flat_map(|word| word.to_le_bytes()).map(|byte| format!("{byte:02x}")).collect()
+}
 
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 /// Time constant with which a wheel notch is spread into a smooth scroll.
@@ -165,9 +220,20 @@ impl Pointer {
             let (address, key) = (self.address.clone(), self.key.clone());
             thread::spawn(move || {
                 let connected = Adb::connect(&address, &key).and_then(|mut adb| {
-                    let upload = helper_upload_path();
-                    adb.push(&upload, HELPER_BINARY)?;
-                    adb.open(&HELPER_COMMAND.replace("{upload}", &upload))?;
+                    let want = helper_md5();
+                    let found = adb.run(&helper_probe_command())?;
+                    let found = found.trim();
+                    if found == want {
+                        log!("helper {} already on the box", HELPER_VERSIONED);
+                    } else {
+                        log!("helper {} missing or stale on the box (found {found}), sending {} bytes", HELPER_VERSIONED, HELPER_BINARY.len());
+                        adb.push(HELPER_VERSIONED, HELPER_BINARY)?;
+                        let after = adb.run(&helper_probe_command())?;
+                        log!("box now reports md5 {}", after.trim());
+                    }
+                    let command = HELPER_COMMAND.replace("{helper}", HELPER_VERSIONED);
+                    log!("starting the helper");
+                    adb.open(&command)?;
                     Ok(adb)
                 });
                 let _ = sender.send(connected);
@@ -509,15 +575,11 @@ fn main() -> io::Result<()> {
                                 pointer.release();
                                 pointer.point();
                                 if was_click {
-                                    // A click activates the focused item as a real remote's OK
-                                    // would (Leanback cards only open on DPAD_CENTER), then still
-                                    // clicks with the mouse so native views (the settings gear)
-                                    // open too. The mouse click is sent last so it cannot steal
-                                    // the focus before DPAD_CENTER lands on the card.
+                                    // OK activates the focused item, exactly as the TV remote's
+                                    // OK does. A mouse click is deliberately NOT sent: it would
+                                    // move the box's focus to wherever the cursor happens to be,
+                                    // and the launcher's cards only open on DPAD_CENTER anyway.
                                     pointer.tap_key(ANDROID_DPAD_CENTER);
-                                    let (x, y) = pointer.target();
-                                    pointer.send(format!("down {x} {y}"), false);
-                                    pointer.send(format!("up {x} {y}"), false);
                                 }
                             }
                             _ => {}

@@ -111,6 +111,27 @@ static void move_to(int x, int y) {
     sync_now(mouse);
 }
 
+/**
+ * Android keycodes (what the rest of magicptr speaks) to Linux input codes (what uinput takes).
+ * Zero means the key is not mapped: nothing is sent.
+ */
+static int linux_key(int android) {
+    switch (android) {
+        case 3: return KEY_HOME;         /* KEYCODE_HOME */
+        case 4: return KEY_BACK;         /* KEYCODE_BACK */
+        case 19: return KEY_UP;          /* KEYCODE_DPAD_UP */
+        case 20: return KEY_DOWN;        /* KEYCODE_DPAD_DOWN */
+        case 21: return KEY_LEFT;        /* KEYCODE_DPAD_LEFT */
+        case 22: return KEY_RIGHT;       /* KEYCODE_DPAD_RIGHT */
+        case 23: return KEY_ENTER;       /* KEYCODE_DPAD_CENTER */
+        case 66: return KEY_ENTER;       /* KEYCODE_ENTER */
+        case 67: return KEY_BACKSPACE;   /* KEYCODE_DEL */
+        case 82: return KEY_MENU;        /* KEYCODE_MENU */
+        case 85: return KEY_PLAYPAUSE;   /* KEYCODE_MEDIA_PLAY_PAUSE */
+        default: return 0;
+    }
+}
+
 int main(void) {
     mouse = open_device("MagicPtr Mouse", 0x4d52, 1, 1, 0);
     if (mouse < 0) {
@@ -146,7 +167,10 @@ int main(void) {
         } else if (!strcmp(word, "leave")) {
             /* Nothing to do: the box draws its own pointer. */
         } else if (!strcmp(word, "key")) {
-            code = (int) x;
+            code = linux_key((int) x);
+            if (code == 0) {
+                continue;
+            }
             emit(keyboard, EV_KEY, code, 1);
             sync_now(keyboard);
             emit(keyboard, EV_KEY, code, 0);

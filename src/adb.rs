@@ -218,6 +218,29 @@ impl Adb {
         self.sock.set_write_timeout(Some(Duration::from_millis(500)))
     }
 
+    /// Runs a short shell command and returns its output.
+    pub fn run(&mut self, command: &str) -> io::Result<String> {
+        self.open(&format!("exec:{command}"))?;
+        self.sock.set_read_timeout(Some(Duration::from_secs(20)))?;
+        self.sock.set_write_timeout(Some(Duration::from_secs(20)))?;
+        let mut out = Vec::new();
+        loop {
+            match self.receive(Duration::from_secs(20)) {
+                Ok((A_WRTE, _, _, data)) => {
+                    out.extend(data);
+                    self.send(A_OKAY, self.local_id, self.remote_id, b"")?;
+                }
+                Ok((A_CLSE, _, _, _)) => {
+                    self.send(A_CLSE, self.local_id, self.remote_id, b"")?;
+                    break;
+                }
+                Ok(_) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
     /// Writes `data` to the file at `path` on the box.
     pub fn push(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
         self.open(&format!("exec:cat > {path}"))?;
