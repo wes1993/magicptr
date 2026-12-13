@@ -1,0 +1,29 @@
+name: acl-helper
+on:
+  push:
+    paths:
+      - "acl-helper/**"
+      - ".github/workflows/acl.yml"
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the accessibility helper APK
+        run: |
+          chmod +x acl-helper/build.sh
+          ./acl-helper/build.sh
+      - name: Publish it on a rolling pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          APK=acl-helper/magicptr-acl.apk
+          if ! gh release view acl-latest -R "$REPO" >/dev/null 2>&1; then
+            gh release create acl-latest -R "$REPO" --prerelease \
+              --title "ACL helper (rolling build)" \
+              --notes "Rolling build of the accessibility helper APK from the latest push."
+          fi
+          gh release upload acl-latest "$APK" -R "$REPO" --clobber

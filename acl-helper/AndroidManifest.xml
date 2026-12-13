@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The accessibility helper: turns a point on screen into a click on the UI
+     element there, for Android TV apps that ignore mouse events. Driven over
+     a local socket by magicptr's helper running as shell. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.magicptr.acl">
+
+    <application android:label="@string/app_name">
+        <service
+            android:name=".AclService"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/acl_service" />
+        </service>
+    </application>
+</manifest>
