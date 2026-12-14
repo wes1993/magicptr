@@ -1,0 +1,24 @@
+# Watchdog CEC/HPD per il risveglio dello schermo della Raspberry Pi.
+# Servizio init: se il processo muore, init lo riavvia da solo.
+service lg-interface /data/lg-interface/cec-wake-start.sh
+    class late_start
+    user root
+    group root
+    seclabel u:r:magisk:s0
+
+# Overscan: eseguito una sola volta al boot, poi termina (oneshot).
+# Lo script vive in /data/lg-interface/overscan.sh, modificabile senza remount.
+service lg-interface-once /data/lg-interface/overscan.sh
+    class late_start
+    user root
+    group root
+    seclabel u:r:magisk:s0
+    oneshot
+
+# Poster di Plezy: rende leggibili i poster delle voci "Continua a guardare".
+# Loop permanente, riavviato da init se muore.
+service lg-interface-posters /data/lg-interface/plezy-poster-fix.sh
+    class late_start
+    user root
+    group root
+    seclabel u:r:magisk:s0

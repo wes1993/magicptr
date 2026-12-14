@@ -1,0 +1,2 @@
+# /config/shell_commands.yaml  (Home Assistant)
+wake_tv_cec: "ssh -o StrictHostKeyChecking=no -i /config/.ssh/raspberry_pi root@192.168.0.219 'cec-ctl -d /dev/cec0 --to 0 --image-view-on'"

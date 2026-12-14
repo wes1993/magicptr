@@ -1,0 +1,13 @@
+# Automazione Home Assistant: accensione TV via CEC dalla Raspberry
+# La presenza di questo trigger "device requested to turn on" fa anche
+# tornare l'entita' webOS a "off" invece di "unavailable".
+alias: "TV: accendi via CEC"
+description: "Usa il wake CEC dalla Raspberry quando viene richiesto turn_on sulla TV webOS"
+triggers:
+  - trigger: device
+    device_id: SOSTITUISCI_CON_DEVICE_ID
+    domain: media_player
+    type: turn_on
+actions:
+  - action: shell_command.wake_tv_cec
+mode: single
